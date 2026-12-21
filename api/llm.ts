@@ -5,13 +5,14 @@
  * `define` block, so anyone could read it and bill image generation to it. Now the browser never
  * sees a key: it POSTs OpenAI-style messages here and this function adds the key server-side.
  *
- * Provider cascade (free tiers only, all OpenAI-compatible): Groq → Cerebras → Mistral → OpenRouter
- * (":free" model). A provider whose key env var is missing is skipped; if none is configured the
+ * Provider cascade (free tiers only, all OpenAI-compatible): Groq → Gemini → Cerebras → Mistral →
+ * OpenRouter (":free" model). Gemini must come from a Google AI Studio project WITHOUT billing, so a
+ * leaked key can only hit the free quota (429), never generate charges. A provider whose key env var is missing is skipped; if none is configured the
  * route answers 503 { error: 'ai_unavailable' } and the UI shows "IA temporalmente no disponible".
  *
  * Server env vars (Vercel → Settings → Environment Variables, never VITE_*):
- *   GROQ_API_KEY, CEREBRAS_API_KEY, MISTRAL_API_KEY, OPENROUTER_API_KEY   (any subset)
- *   optional: GROQ_MODEL, CEREBRAS_MODEL, MISTRAL_MODEL, OPENROUTER_MODEL, LLM_CASCADE_ORDER,
+ *   GROQ_API_KEY, GEMINI_API_KEY, CEREBRAS_API_KEY, MISTRAL_API_KEY, OPENROUTER_API_KEY   (any subset)
+ *   optional: GROQ_MODEL, GEMINI_MODEL, CEREBRAS_MODEL, MISTRAL_MODEL, OPENROUTER_MODEL, LLM_CASCADE_ORDER,
  *             ALLOWED_ORIGINS (comma-separated, extra origins), LLM_RATE_LIMIT_PER_MIN,
  *             LLM_MAX_INPUT_CHARS, LLM_MAX_TOKENS_CAP
  *
@@ -36,11 +37,12 @@ interface Provider { id: string; baseURL: string; keyEnv: string; modelEnv: stri
 
 const PROVIDERS: Record<string, Provider> = {
   groq: { id: 'groq', baseURL: 'https://api.groq.com/openai/v1', keyEnv: 'GROQ_API_KEY', modelEnv: 'GROQ_MODEL', defaultModel: 'openai/gpt-oss-120b' },
+  gemini: { id: 'gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai', keyEnv: 'GEMINI_API_KEY', modelEnv: 'GEMINI_MODEL', defaultModel: 'gemini-3.5-flash-lite' },
   cerebras: { id: 'cerebras', baseURL: 'https://api.cerebras.ai/v1', keyEnv: 'CEREBRAS_API_KEY', modelEnv: 'CEREBRAS_MODEL', defaultModel: 'gpt-oss-120b' },
   mistral: { id: 'mistral', baseURL: 'https://api.mistral.ai/v1', keyEnv: 'MISTRAL_API_KEY', modelEnv: 'MISTRAL_MODEL', defaultModel: 'mistral-small-latest' },
   openrouter: { id: 'openrouter', baseURL: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', modelEnv: 'OPENROUTER_MODEL', defaultModel: 'google/gemma-4-31b-it:free' },
 };
-const DEFAULT_ORDER = ['groq', 'cerebras', 'mistral', 'openrouter'];
+const DEFAULT_ORDER = ['groq', 'gemini', 'cerebras', 'mistral', 'openrouter'];
 
 // Production origin(s) of this app. Preview/branch URLs of the same deployment are added at
 // runtime from Vercel's system env vars (VERCEL_URL, VERCEL_BRANCH_URL, VERCEL_PROJECT_PRODUCTION_URL).
