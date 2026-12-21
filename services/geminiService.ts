@@ -1,35 +1,16 @@
-import { GoogleGenAI, ChatSession, GenerateContentResponse } from "@google/genai";
+import { callLlm, isLlmUnavailable, AI_UNAVAILABLE_MESSAGE, type LlmMessage } from './llmClient';
 import { SYSTEM_INSTRUCTION } from '../constants';
 import { Dataset, DescriptiveStats } from '../types';
 
-let client: GoogleGenAI | null = null;
-let chatSession: ChatSession | null = null;
-
-const getClient = (): GoogleGenAI => {
-  if (!client) {
-    const apiKey = process.env.API_KEY;
-    if (!apiKey) {
-      console.error("API Key not found in environment variables");
-      throw new Error("API Key is missing. Please select one using the key selector if available.");
-    }
-    client = new GoogleGenAI({ apiKey });
-  }
-  return client;
-};
+// AI calls go through the server proxy (api/llm.ts): no API key in the browser bundle.
+// The chat "session" is now just the message list kept here (system prompt + turns).
+let chatSession: LlmMessage[] | null = null;
 
 export const initChat = async (unitContext: string): Promise<void> => {
-  try {
-    const ai = getClient();
-    chatSession = ai.chats.create({
-      model: 'gemini-3-flash-preview',
-      config: {
-        systemInstruction: `${SYSTEM_INSTRUCTION}\n\nContexto actual: El estudiante está consultando sobre: ${unitContext}`,
-        temperature: 0.7,
-      },
-    });
-  } catch (error) {
-    console.error("Error initializing chat:", error);
-  }
+  chatSession = [{
+    role: 'system',
+    content: `${SYSTEM_INSTRUCTION}\n\nContexto actual: El estudiante está consultando sobre: ${unitContext}`,
+  }];
 };
 
 export const sendMessageToGemini = async (message: string, context?: string): Promise<string> => {
@@ -42,26 +23,25 @@ export const sendMessageToGemini = async (message: string, context?: string): Pr
         throw new Error("Failed to initialize chat session.");
     }
     
-    const result: GenerateContentResponse = await chatSession.sendMessage({
-      message: message
-    });
+    const turn: LlmMessage = { role: 'user', content: message };
+    const result = await callLlm({ messages: [...chatSession, turn], temperature: 0.7 });
+    chatSession.push(turn, { role: 'assistant', content: result.text });
+    // Keep the system prompt plus the last 20 turns so long chats stay under the proxy's input cap.
+    if (chatSession.length > 21) chatSession = [chatSession[0], ...chatSession.slice(-20)];
 
     return result.text || "Lo siento, no pude generar una respuesta en este momento.";
   } catch (error) {
-    console.error("Error sending message to Gemini:", error);
+    console.error("Error sending message to the AI proxy:", error);
+    if (isLlmUnavailable(error)) return `${AI_UNAVAILABLE_MESSAGE.es}. Intentá de nuevo más tarde.`;
     return "Ocurrió un error al comunicarse con el servicio de IA. Por favor verifica tu conexión o intenta más tarde.";
   }
 };
 
 export const generateCodeSnippet = async (prompt: string, language: 'python' | 'r'): Promise<string> => {
-    const ai = getClient();
-    const result = await ai.models.generateContent({
-        model: 'gemini-3-flash-preview',
-        contents: `Genera un snippet de código en ${language} para: ${prompt}. 
+    const result = await callLlm({ messages: [{ role: 'user', content: `Genera un snippet de código en ${language} para: ${prompt}. 
         Asegúrate de incluir comentarios explicativos. 
         Usa librerías estándar como pandas/numpy para Python o base/tidyverse para R.
-        Solo devuelve el código dentro de bloques markdown.`
-    });
+        Solo devuelve el código dentro de bloques markdown.` }] });
     return result.text || "";
 }
 
@@ -71,8 +51,6 @@ export const analyzeDataWithGemini = async (
   stats: DescriptiveStats[],
   history: {role: 'user' | 'model', content: string}[]
 ): Promise<string> => {
-    const ai = getClient();
-    
     // Construct a context summary of the dataset
     const dataContext = `
     DATASET INFO:
@@ -86,10 +64,7 @@ export const analyzeDataWithGemini = async (
     ).join("\n")}
     `;
 
-    const chat = ai.chats.create({
-      model: 'gemini-3-flash-preview',
-      config: {
-        systemInstruction: `${SYSTEM_INSTRUCTION}
+    const systemInstruction = `${SYSTEM_INSTRUCTION}
         
         ROL ESPECÍFICO: Eres un consultor experto en análisis de datos biológicos y ecorregionales.
         TU TAREA: Ayudar al estudiante a elegir la prueba estadística correcta (Inferencial, Comparativa, Regresión) basada en SUS datos.
@@ -100,14 +75,19 @@ export const analyzeDataWithGemini = async (
         3. Propone una metodología paso a paso (ej. "Primero verifica normalidad con Shapiro-Wilk, luego usa T-Student").
         4. Si es pertinente, genera el código en R o Python para ejecutar ese análisis.
         
-        ${dataContext}`,
-      },
-      history: history.map(h => ({
-        role: h.role,
-        parts: [{ text: h.content }]
-      }))
-    });
+        ${dataContext}`;
 
-    const result = await chat.sendMessage({ message: userQuery });
-    return result.text || "No pude generar un análisis.";
+    try {
+      const result = await callLlm({
+        messages: [
+          { role: 'system', content: systemInstruction },
+          ...history.slice(-20).map((h): LlmMessage => ({ role: h.role === 'model' ? 'assistant' : 'user', content: h.content })),
+          { role: 'user', content: userQuery },
+        ],
+      });
+      return result.text || "No pude generar un análisis.";
+    } catch (error) {
+      if (isLlmUnavailable(error)) return `${AI_UNAVAILABLE_MESSAGE.es}. Intentá de nuevo más tarde.`;
+      throw error;
+    }
 };
